@@ -42,7 +42,8 @@ exports.activate = async function (context) {
     }
     return view?.webview.postMessage(msg);
   }
-  const chat = new Chat(context.workspaceState, post, enabled(), () => accounts.connection());
+  const chat = new Chat(context.workspaceState, post, true, () => accounts.connection());
+  chat.notifications = enabled();
   function authState() {
     post({ type:"auth", connected:!!active, base:active?.base || "", open:editing || !active,
       busy:!!(authBusy || syncing || chat.busy), error:authError });
@@ -178,10 +179,7 @@ exports.activate = async function (context) {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration("relayDirect.dotNotifications")) return;
       chat.notifications = enabled();
-      if (!chat.notifications) {
-        chat.disconnect();
-        chat.state();
-      } else if (active && !chat.busy && !authBusy && !editing) void chat.handle({ type: "refresh" });
+      chat.state();
     }),
     { dispose: () => chat.dispose() },
   );

@@ -327,6 +327,8 @@
       c?.notes?.at(-1)?.id !== prev?.notes?.at(-1)?.id ||
       c?.notes?.length !== prev?.notes?.length;
     const redraw =
+      m.pending?.progress !== state.pending?.progress ||
+      c?.turns.some((t, i) => t.delivery?.id !== prev?.turns[i]?.delivery?.id) ||
       JSON.stringify(m.pending?.actions) !==
         JSON.stringify(state.pending?.actions) ||
       noteChange ||
@@ -399,7 +401,13 @@
         extras(t);
         for (const n of notes)
           if (n.inside && n.inside === t.turn) dot.append(n);
-        bot(t);
+        if (t.interrupted) {
+          const issue = typeof t.interrupted === "string" ? t.interrupted : "Ожидание прервано.";
+          el(feed, "article", "meta", issue + " Если Dot завершит запрос, ответ появится здесь. Автоповтора нет.");
+        } else {
+          const item = bot(t);
+          if (t.delivery) item.id = "note-" + t.delivery.id;
+        }
       }
       for (const n of incoming) if (n.at >= turns.length) dot.append(n);
       if (m.pending) {
@@ -407,7 +415,7 @@
         extras(m.pending);
         for (const n of notes)
           if (n.inside && n.inside === m.pending.turn) dot.append(n);
-        el(feed, "article", "meta", m.pending.model + " · ожидаю ответ…");
+        el(feed, "article", "meta", m.pending.progress || m.pending.model + " · ожидаю ответ…");
       }
       feed.scrollTop =
         noteChange && !changed && !m.pending ? oldScroll : feed.scrollHeight;

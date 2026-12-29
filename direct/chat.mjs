@@ -1,5 +1,5 @@
 import { withFiles, multimodal, validate } from "./files.mjs";
-import { listenDot, unread, collect } from "./dot.mjs";
+import { listenDot, unread, inboxItems, collect, collectJobs } from "./dot.mjs";
 import { prices } from "./pricing.mjs";
 import { randomUUID } from "node:crypto";
 import {
@@ -19,7 +19,7 @@ export function messages(turns, prompt, dot) {
     dot ? "Сократите запрос к Dot до 31 КБ." : "Сократите текст до 96 КБ.",
   );
   const list = [{ role: "user", content: prompt }];
-  for (const t of turns.slice(-20).reverse()) {
+  for (const t of turns.filter(t => !t.interrupted).slice(-20).reverse()) {
     left -= Buffer.byteLength(t.prompt) + Buffer.byteLength(t.answer);
     if (left < 0) break;
     list.unshift(
@@ -29,6 +29,15 @@ export function messages(turns, prompt, dot) {
   }
   return list;
 }
+function appendTurn(chat, turn) {
+  chat.turns.push(turn);
+  while (chat.turns.length > 1 &&
+         (chat.turns.length > 80 || JSON.stringify(chat.turns).length > 1000000)) {
+    chat.turns.shift();
+    for (const n of chat.notes || []) n.at = Math.max(0, n.at - 1);
+  }
+}
+
 const fresh = (model = "auto") => ({
   id: "ses_cursor_" + randomUUID(),
   model,
@@ -71,9 +80,10 @@ export function parse(text, selected, models) {
   return { model, prompt };
 }
 export class Chat {
-  constructor(store, emit, notifications = false, resolveConnection = connection) {
+  constructor(store, emit, dotEnabled = false, resolveConnection = connection) {
     this.connection = resolveConnection;
-    this.notifications = notifications;
+    this.dotEnabled = dotEnabled;
+    this.notifications = true;
     this.channel = "off";
     this.writes = Promise.resolve();
     this.store = store;
@@ -97,7 +107,7 @@ export class Chat {
     this.channel = "off";
   }
   connect(link, enabled) {
-    if (!this.notifications || this.disposed || !enabled) {
+    if (!this.dotEnabled || this.disposed || !enabled) {
       this.disconnect();
       return;
     }
@@ -130,10 +140,11 @@ export class Chat {
         this.emit({ type: "channel", channel: value });
       },
       receive: async (events) => {
-        if (this.key !== key || !collect(this.chats, events, this.pending))
-          return;
-        this.state();
-        await this.persist();
+        if (this.key !== key) return;
+        const notes = this.notifications && collect(this.chats, events, this.pending, link.key);
+        const jobs = collectJobs(this.chats, events, this.pending, this.backup, link.key, this.notifications);
+        if (notes || jobs.redraw) this.state();
+        if (notes || jobs.save) await this.persist();
       },
     });
   }
@@ -157,6 +168,12 @@ export class Chat {
   async persist() {
     const key = this.key,
       copy = structuredClone(this.chats);
+    // A restart is equivalent to losing HTTP. Save the fallback in the
+    // snapshot only, so a normal response can still replace it atomically.
+    if (this.backup) {
+      const chat = copy.find(c => c.id === this.pending.id);
+      if (chat) appendTurn(chat, structuredClone(this.backup));
+    }
     this.writes = this.writes
       .catch(() => {})
       .then(() => this.store.update(key, copy));
@@ -172,9 +189,8 @@ export class Chat {
     if (msg.type === "read" || msg.type === "dismiss") {
       const target = msg.type === "dismiss" ? first : this.jump;
       if (!target || target.id !== msg.note || target.chat !== msg.id) return;
-      const note = this.chats
-        .find((c) => c.id === target.chat)
-        ?.notes?.find((n) => n.id === target.id);
+      const chat = this.chats.find(c => c.id === target.chat);
+      const note = chat && inboxItems(chat).find(n => n.id === target.id);
       if (!note) return;
       note.read = true;
       if (this.jump?.id === note.id) this.jump = null;
@@ -296,6 +312,7 @@ export class Chat {
   }
   async handle(msg) {
     if (msg?.type === "stop") {
+      if (this.abort) this.stopped = true;
       this.abort?.abort();
       return;
     }
@@ -413,7 +430,6 @@ export class Chat {
           this.abort.signal,
           AbortSignal.timeout(905000),
         ]);
-        await this.persist();
         const report = (action) => {
             if (action.status === "running") actions.push(action);
             else actions[actions.length - 1] = action;
@@ -435,6 +451,12 @@ export class Chat {
                 effort: this.store.get(this.key + ".efforts")?.[model],
                 chat: c.id,
                 turn,
+                beforeDot: async () => {
+                  if (!this.dotEnabled) return;
+                  signal.throwIfAborted();
+                  this.backup = { turn, model, prompt, names, actions, interrupted: true };
+                  await this.persist();
+                },
                 agent,
                 media: !!pics.length,
                 images: pics.length,
@@ -447,6 +469,25 @@ export class Chat {
                 },
               });
         } catch (e) {
+          if (this.backup) {
+            const fallback = this.backup;
+            this.backup = null;
+            if (!this.chats.includes(c)) return;
+            if (this.stopped) {
+              await this.persist();
+              throw e;
+            }
+            if (fallback.interrupted) fallback.interrupted = reason(e);
+            else {
+              this.files?.delete(c.id);
+              this.emit({ type: "clear", id: c.id });
+            }
+            appendTurn(c, fallback);
+            c.model = model;
+            this.pending = null;
+            await this.save();
+            return;
+          }
           if (!actions.some((a) => a.image)) throw e;
           reply =
             "Codex · PNG сохранён\n\n" +
@@ -455,7 +496,8 @@ export class Chat {
         }
         const pos = reply.indexOf("\n\n");
         this.files?.delete(c.id);
-        c.turns.push({
+        this.backup = null;
+        appendTurn(c, {
           turn,
           direct: !!direct,
           names,
@@ -466,22 +508,17 @@ export class Chat {
           answer: reply.slice(pos + 2),
         });
         c.model = model;
-        while (
-          c.turns.length > 1 &&
-          (c.turns.length > 80 || JSON.stringify(c.turns).length > 1000000)
-        ) {
-          c.turns.shift();
-          for (const n of c.notes || []) n.at = Math.max(0, n.at - 1);
-        }
         this.emit({ type: "clear", id: c.id });
         this.pending = null;
         this.balance = "Обновление баланса…";
         this.state();
+        await this.save();
         this.balance = await quota(
           link,
           AbortSignal.timeout(4000),
           (on) => (this.images = on),
         ).catch(() => "Баланс недоступен");
+        return;
       } else return;
       await this.save();
     } catch (e) {
@@ -490,6 +527,8 @@ export class Chat {
         this.error += " Автоповтора нет. Перед повтором проверьте журнал.";
     } finally {
       this.busy = false;
+      this.stopped = false;
+      this.backup = null;
       this.pending = null;
       this.abort = null;
       this.state();

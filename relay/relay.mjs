@@ -206,6 +206,7 @@ async function ask(link, model, prompt, signal, dialog) {
         }
       : null;
   const seen = new Set();
+  if (dot) await dialog.beforeDot?.();
   let response,
     images = dialog?.images || 0,
     bytes = dialog?.bytes || 0;

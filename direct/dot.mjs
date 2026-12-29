@@ -88,8 +88,11 @@ export function listenDot(
       if (!ready) return;
       const batch =
         evt?.type === "ready"
-          ? evt.notifications
-          : evt?.type === "notification"
+          ? [
+              ...(Array.isArray(evt.notifications) ? evt.notifications : []),
+              ...(Array.isArray(evt.jobs) ? evt.jobs : []),
+            ]
+          : evt?.type === "notification" || evt?.type === "job"
             ? [evt]
             : [];
       if (!Array.isArray(batch) || !batch.length) return;
@@ -104,11 +107,15 @@ export function listenDot(
   return { dispose };
 }
 
+export function inboxItems(chat) {
+  return (chat.notes || []).concat(chat.turns.flatMap(t => t.delivery || []));
+}
+
 export function unread(chats) {
   let count = 0,
     first;
   for (const c of chats)
-    for (const note of c.notes || []) {
+    for (const note of inboxItems(c)) {
       if (note.read) continue;
       count++;
       if (!first || note.seq < first.seq)
@@ -121,11 +128,66 @@ export function unread(chats) {
     }
   return { count, first };
 }
-export function collect(chats, events, pending) {
+function clean(text, key) {
+  if (typeof text !== "string" || text.length > 128000) return "";
+  return text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").split(key).join("[скрыто]");
+}
+
+function progress(e, pending, key) {
+  const notice = clean(e.notice, key).slice(0, 500);
+  let status;
+  if (e.reconnecting)
+    status = "Связь с Dot прервалась. Relay сохраняет шаг и ждёт подключения.";
+  else if (e.waiting) status = "Dot занят. Жду своей очереди.";
+  else if (e.status === "queued") status = "Отправляю сообщение Dot…";
+  else if (e.status === "delivered") status = "Сообщение доставлено Dot.";
+  else if (e.status === "running")
+    status = clean(e.text, key).slice(0, 1000) || "Dot читает сообщение…";
+  else return false;
+  if (pending.reconnecting && !e.reconnecting)
+    status = "Связь с Dot восстановлена. " + status;
+  pending.reconnecting = !!e.reconnecting;
+  const value = [notice, status].filter(Boolean).join(" ");
+  if (pending.progress === value) return false;
+  pending.progress = value;
+  return true;
+}
+
+// Only an interrupted local Dot turn can accept a result. While HTTP is live
+// the target is a private backup, never the displayed conversation.
+export function collectJobs(chats, events, pending, backup, key, notify) {
+  let redraw = false, save = false;
+  for (const e of events) {
+    if (e?.type !== "job" || e.action || !/^ses_cursor_[\w-]{1,73}$/.test(e.chat) ||
+        !/^msg_[\w-]{1,80}$/.test(e.turn)) continue;
+    const active = pending?.id === e.chat && pending.turn === e.turn;
+    const target = active ? backup : chats.find(c => c.id === e.chat)
+      ?.turns.find(t => t.turn === e.turn);
+    if (!target?.interrupted) continue;
+    if (e.status !== "completed" && e.status !== "failed") {
+      if (active && progress(e, pending, key)) redraw = true;
+      continue;
+    }
+    let answer = clean(e.text, key);
+    if (e.status === "failed")
+      answer = "Dot не смог выполнить запрос. " + (answer || "Попробуйте ещё раз.");
+    if (!answer.trim()) continue;
+    target.answer = [clean(e.notice, key), answer].filter(Boolean).join("\n\n");
+    target.title = "Dot · отложенный ответ";
+    target.delivery = { id: target.turn, seq: Date.now(), read: !notify };
+    delete target.interrupted;
+    save = true;
+    if (!active) redraw = true;
+  }
+  return { redraw, save };
+}
+
+export function collect(chats, events, pending, key) {
   let added = 0;
   for (const e of events) {
     if (
       e?.type !== "notification" ||
+      e.inline_job ||
       !/^ses_cursor_[\w-]{1,73}$/.test(e.chat) ||
       !/^msg_[\w-]{1,80}$/.test(e.turn) ||
       !/^chat_[a-f0-9]{24}_[\w-]{1,34}$/.test(e.message_id) ||
@@ -143,7 +205,7 @@ export function collect(chats, events, pending) {
     notes.push({
       id: e.message_id,
       seq: Number.isSafeInteger(e.sequence) ? e.sequence : e.created * 1000,
-      text: e.text,
+      text: clean(e.text, key),
       created: e.created,
       read: false,
       at: chat.turns.length,

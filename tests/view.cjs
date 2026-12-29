@@ -175,11 +175,20 @@ const { chromium } = require(
       pending: { prompt: "Тест", model: "dot" },
       busy: true,
     });
+    await push({ ...state, busy: true, pending: { prompt: "Тест", model: "dot", progress: "Сообщение доставлено Dot." } });
+    assert.match(await page.locator("#feed").innerText(), /доставлено/);
     await page.click("#stop");
     assert.equal(await page.evaluate(() => window.calls.at(-1).type), "stop");
     await push({ ...state, error: "Ошибка" });
     assert.equal(await page.inputValue("#draft"), "/relay dot Тест");
     await push({ type: "clear" });
+    const restored = { prompt: "Тест", interrupted: true };
+    await push({ ...state, current: { ...state.current, turns: [restored] } });
+    assert.match(await page.locator("#feed").innerText(), /Автоповтора нет/);
+    await push({ ...state, current: { ...state.current, turns: [
+      { prompt: "Тест", delivery: { id: "msg_1" }, title: "Dot", answer: "Поздний ответ" },
+    ] } });
+    assert.match(await page.locator("#note-msg_1").innerText(), /Поздний ответ/);
     state.current.turns.push({
       prompt: "Тест",
       title: "Relay · dot",

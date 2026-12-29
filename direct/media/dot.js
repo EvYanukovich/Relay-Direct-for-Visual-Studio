@@ -10,10 +10,10 @@ function dotMessages({ $, post, feed, bot }) {
     node.dataset.channel = value;
     node.title =
       value === "live"
-        ? "Уведомления Dot подключены"
+        ? "Канал Dot подключён"
         : value === "retry"
           ? "Восстанавливаю связь с Dot"
-          : "Подключаю уведомления Dot";
+          : "Подключаю канал Dot";
     node.textContent = "Dot";
   }
   function append(n) {
