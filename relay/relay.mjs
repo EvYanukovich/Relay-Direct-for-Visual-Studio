@@ -86,7 +86,8 @@ async function request(link, path, signal, body, session, dot) {
   const stage = path.startsWith("/models") ? "Каталог моделей"
     : path.startsWith("/quota") ? "Баланс"
     : path.startsWith("/images/") ? "Изображение" : "Запрос к модели";
-  // Only retry reads. A dropped response to a POST does not mean the job failed.
+  // Reads may be repeated. For generation, only retry the handshake before
+  // the transport hands any request data to Node.
   const safe = !body && (path.startsWith("/models") || path.startsWith("/quota"));
   for (let attempt = 0; ; attempt++) {
     const start = Date.now();
@@ -95,7 +96,10 @@ async function request(link, path, signal, body, session, dot) {
       catch { /* Logging must not affect delivery. */ }
     };
     try {
-      const result = await exchange(link, path, signal, body, session, dot);
+      const result = await exchange(link, path, signal, body, session, dot, reused => {
+        if (body) link.onSend?.(path);
+        if (reused) report("Использую открытое соединение");
+      });
       report("Ответ получен");
       return result;
     } catch (e) {
@@ -109,6 +113,13 @@ async function request(link, path, signal, body, session, dot) {
       const detail = e instanceof Notice ? e.message
         : e instanceof SyntaxError ? "Сервер вернул некорректный JSON."
         : networkIssue(signal?.reason || e);
+      if (body && e.beforeSend && transient.has(code) && attempt < 2 && !signal?.aborted) {
+        const status = "Восстанавливаю соединение с Relay… Попытка " + (attempt + 2) + " из 3";
+        report(detail + " " + status);
+        link.onRetry?.(status);
+        await sleep(attempt === 0 ? 400 : 1200, undefined, { signal }).catch(() => signal.throwIfAborted());
+        continue;
+      }
       if (safe && attempt === 0 && !signal?.aborted && retryable) {
         report(detail + " Повтор GET.");
         await sleep(300, undefined, { signal }).catch(() => signal.throwIfAborted());
@@ -116,13 +127,15 @@ async function request(link, path, signal, body, session, dot) {
       }
       report(detail);
       const error = new Notice(stage + ". " + detail +
-        (body && !(e instanceof Notice) ? " Перед повтором проверьте журнал Relay." : ""));
+        (body && e.beforeSend ? " Данные этого шага не отправлены."
+          : body && !(e instanceof Notice) ? " Перед повтором проверьте журнал Relay." : ""));
+      error.beforeSend = e.beforeSend;
       error.status = e.status;
       throw error;
     }
   }
 }
-async function exchange(link, path, signal, body, session, dot) {
+async function exchange(link, path, signal, body, session, dot, onSend) {
   const headers = {
     Authorization: "Bearer " + link.key,
     Accept: "application/json",
@@ -134,13 +147,16 @@ async function exchange(link, path, signal, body, session, dot) {
     headers["x-relay-turn"] = dot.turn;
     if (dot.workspace) headers["x-relay-client"] = "opencode-1.7";
   }
-  const r = await fetch(link.base + path, {
+  const options = {
     method: body ? "POST" : "GET",
     headers,
     redirect: "error",
     signal,
     body: body ? JSON.stringify(body) : undefined,
-  });
+  };
+  const r = link.transport
+    ? await link.transport.open(link.base + path, options, onSend)
+    : await fetch(link.base + path, options);
   const imagePath = path === "/images/generations" || path === "/images/edits";
   if (!r.ok) {
     await r.body?.cancel().catch(() => {});

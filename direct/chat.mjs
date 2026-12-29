@@ -2,6 +2,7 @@ import { withFiles, multimodal, validate } from "./files.mjs";
 import { listenDot, unread, inboxItems, collect, collectJobs } from "./dot.mjs";
 import { prices } from "./pricing.mjs";
 import { row } from "./timeline.mjs";
+import { RelayTransport } from "./transport.mjs";
 import { randomUUID } from "node:crypto";
 import {
   connection,
@@ -82,7 +83,8 @@ export function parse(text, selected, models) {
 }
 export class Chat {
   constructor(store, emit, dotEnabled = false, resolveConnection = connection) {
-    this.connection = resolveConnection;
+    this.transport = new RelayTransport();
+    this.connection = async () => ({ ...await resolveConnection(), transport: this.transport });
     this.dotEnabled = dotEnabled;
     this.notifications = true;
     this.channel = "off";
@@ -101,6 +103,7 @@ export class Chat {
     this.resetHistory?.();
     this.integrations?.reset();
     this.abort?.abort();
+    this.transport.close();
     this.disconnect();
   }
   disconnect() {
@@ -153,6 +156,7 @@ export class Chat {
     });
   }
   resetConnection() {
+    this.transport.close();
     this.lastFinished = undefined;
     this.resetHistory?.();
     this.integrations?.reset();
@@ -297,7 +301,7 @@ export class Chat {
       if (!this.chats.length) this.chats = [fresh()];
       this.chats[0].tab ??= Date.now();
     }
-    const signal = AbortSignal.timeout(12000);
+    const signal = AbortSignal.timeout(30000);
     let images;
     const [list, q] = await Promise.allSettled([
       catalog(link, signal),
@@ -523,6 +527,17 @@ export class Chat {
           this.abort.signal,
           AbortSignal.timeout(905000),
         ]);
+        let submitted = false;
+        const status = value => {
+          if (this.pending?.turn !== turn || this.pending.connectionStatus === value) return;
+          this.pending.connectionStatus = value;
+          this.state();
+        };
+        link.onRetry = status;
+        link.onSend = path => {
+          if (path === "/chat/completions") submitted = true;
+          status(undefined);
+        };
         const report = (action) => {
             if (action.status === "running") actions.push(action);
             else actions[actions.length - 1] = action;
@@ -582,6 +597,12 @@ export class Chat {
         } catch (e) {
           await capture();
           if (!this.chats.includes(c)) return;
+          // A failed first handshake cannot have produced a delayed Dot job.
+          // Later tool steps may already have reached the same turn.
+          if (this.backup && e.beforeSend && !submitted) {
+            this.backup = null;
+            await this.persist();
+          }
           if (this.backup) {
             const fallback = this.backup;
             this.backup = null;
@@ -653,7 +674,7 @@ export class Chat {
       if (msg.type === "delete") await this.history?.()?.prune(this.chats).catch(() => {});
     } catch (e) {
       this.error = reason(e);
-      if (this.pending && !this.pending.direct)
+      if (this.pending && !this.pending.direct && !e.beforeSend)
         this.error += " Автоповтора нет. Перед повтором проверьте журнал.";
     } finally {
       if (finished && (this.stopped || this.error)) finished.pause = true;

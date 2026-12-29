@@ -10,7 +10,8 @@ exports.activate = async function (context) {
   const log = vscode.window.createOutputChannel("Relay Direct", { log: true });
   context.subscriptions.push(log);
   const monitored = link => ({ ...link, report: line => log.info(line) });
-  const accounts = new Accounts(context.secrets, account => verify(monitored(account)));
+  const accounts = new Accounts(context.secrets, account =>
+    verify({ ...monitored(account), transport: chat.transport }));
   let authBusy = false, editing = false, authError = "", active = null, pendingSync = false, syncing = false;
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
   let view;

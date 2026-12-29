@@ -427,6 +427,7 @@
       c?.notes?.at(-1)?.id !== prev?.notes?.at(-1)?.id ||
       c?.notes?.length !== prev?.notes?.length;
     const redraw =
+      m.pending?.connectionStatus !== state.pending?.connectionStatus ||
       m.pending?.progress !== state.pending?.progress ||
       c?.turns.some((t, i) => t.delivery?.id !== prev?.turns[i]?.delivery?.id) ||
       JSON.stringify(m.pending?.actions) !==
@@ -522,7 +523,7 @@
         extras(m.pending);
         for (const n of notes)
           if (n.inside && n.inside === m.pending.turn) dot.append(n);
-        el(feed, "article", "meta", m.pending.progress || m.pending.model + " · ожидаю ответ…");
+        el(feed, "article", "meta", m.pending.connectionStatus || m.pending.progress || m.pending.model + " · ожидаю ответ…");
       }
       feed.scrollTop =
         noteChange && !changed && !m.pending ? oldScroll : feed.scrollHeight;

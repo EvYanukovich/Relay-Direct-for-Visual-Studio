@@ -31,6 +31,6 @@ export class Accounts {
   }
   async signOut() { await this.secrets.delete(SECRET); }
 }
-export async function verify(account,signal=AbortSignal.timeout(12000)) {
+export async function verify(account,signal=AbortSignal.timeout(30000)) {
   await Promise.all([catalog(account,signal),quota(account,signal,()=>{})]);
 }

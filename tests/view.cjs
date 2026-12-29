@@ -236,6 +236,10 @@ async function checkConversation(page, push) {
     });
     await push({ ...state, busy: true, pending: { prompt: "Тест", model: "dot", progress: "Сообщение доставлено Dot." } });
     assert.match(await page.locator("#feed").innerText(), /доставлено/);
+    await push({ ...state, busy:true, pending:{ prompt:"Тест",model:"dot",
+      connectionStatus:"Восстанавливаю соединение с Relay… Попытка 2 из 3" } });
+    assert.match(await page.locator("#feed").innerText(),/Попытка 2 из 3/);
+    assert.equal(await page.isEnabled("#stop"),true);
     assert.equal(await page.inputValue("#draft"), "draft");
     await page.fill("#draft", "");
     await page.click("#stop");
