@@ -1,0 +1,77 @@
+{
+  "name": "relay-direct",
+  "displayName": "Relay Direct",
+  "publisher": "relay-team",
+  "description": "Прямой чат с моделями Relay, история и кредиты.",
+  "version": "1.5.0",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./extension.cjs",
+  "categories": [
+    "Other"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "relayDirect",
+          "title": "Relay",
+          "icon": "media/relay.svg"
+        }
+      ]
+    },
+    "views": {
+      "relayDirect": [
+        {
+          "type": "webview",
+          "id": "relayDirect.chat",
+          "name": "Relay"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "relayDirect.integrations", "title": "Relay: Интеграции Cursor" },
+      {
+        "command": "relayDirect.open",
+        "title": "Relay: Открыть прямой чат"
+      },
+      {
+        "command": "relayDirect.nextDot",
+        "title": "Relay: Открыть непрочитанное сообщение Dot"
+      },
+      {
+        "command": "relayDirect.configure",
+        "title": "Relay: Настройки подключения"
+      },
+      {
+        "command": "relayDirect.signOut",
+        "title": "Relay: Выйти"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "relayDirect.open",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r"
+      }
+    ],
+    "configuration": {
+      "title": "Relay Direct",
+      "properties": {
+        "relayDirect.dotNotifications": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "Получать отдельные сообщения Dot для чатов Relay в этой рабочей области."
+        }
+      }
+    }
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ]
+}

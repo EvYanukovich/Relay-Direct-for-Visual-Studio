@@ -1,0 +1,10 @@
+Node.js 24. Run in this directory.
+npm ci --ignore-scripts
+npm install --prefix ./build-tools --ignore-scripts @vscode/vsce@3.9.2 markdown-it@14.4.0 playwright@1.61.0 ws@8.23.4 fflate@0.8.4 unpdf@1.9.1
+node build-tools/node_modules/playwright/cli.js install chromium
+PowerShell: $env:NODE_PATH="$PWD/build-tools/node_modules"
+Linux: export NODE_PATH="$PWD/build-tools/node_modules"
+node --test tests/*.test.*
+node tests/view.cjs ./build-tools
+node build-direct.mjs ./build-tools ./out
+The VSIX includes a bundled MCP client and license notices. No npm install is required by extension users.
