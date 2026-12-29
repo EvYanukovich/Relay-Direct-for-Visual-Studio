@@ -105,6 +105,8 @@ exports.activate = async function (context) {
   }
   const { setupWorkspace } = await import("./workspace.mjs");
   const handleWorkspace = setupWorkspace(vscode, chat);
+  const { setupHistory } = await import("./history.mjs");
+  setupHistory(vscode, context, chat);
   const opened = "relayDirect.opened";
   const provider = {
     resolveWebviewView(current) {

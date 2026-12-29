@@ -1,6 +1,7 @@
 import { withFiles, multimodal, validate } from "./files.mjs";
 import { listenDot, unread, inboxItems, collect, collectJobs } from "./dot.mjs";
 import { prices } from "./pricing.mjs";
+import { row } from "./timeline.mjs";
 import { randomUUID } from "node:crypto";
 import {
   connection,
@@ -19,7 +20,7 @@ export function messages(turns, prompt, dot) {
     dot ? "Сократите запрос к Dot до 31 КБ." : "Сократите текст до 96 КБ.",
   );
   const list = [{ role: "user", content: prompt }];
-  for (const t of turns.filter(t => !t.interrupted).slice(-20).reverse()) {
+  for (const t of turns.filter(t => !t.interrupted && !t.failed).slice(-20).reverse()) {
     left -= Buffer.byteLength(t.prompt) + Buffer.byteLength(t.answer);
     if (left < 0) break;
     list.unshift(
@@ -97,6 +98,7 @@ export class Chat {
   }
   dispose() {
     this.disposed = true;
+    this.resetHistory?.();
     this.integrations?.reset();
     this.abort?.abort();
     this.disconnect();
@@ -120,6 +122,7 @@ export class Chat {
         const now = await this.connection().catch(() => null);
         if (this.key !== key || this.disposed) return false;
         if (!now || scope(now) !== scope(link)) {
+          this.resetHistory?.();
           this.disconnect();
           this.abort?.abort();
           this.jump = null;
@@ -140,6 +143,7 @@ export class Chat {
         this.emit({ type: "channel", channel: value });
       },
       receive: async (events) => {
+        if (this.rewinding) await this.rewinding;
         if (this.key !== key) return;
         const notes = this.notifications && collect(this.chats, events, this.pending, link.key);
         const jobs = collectJobs(this.chats, events, this.pending, this.backup, link.key, this.notifications);
@@ -149,6 +153,7 @@ export class Chat {
     });
   }
   resetConnection() {
+    this.resetHistory?.();
     this.integrations?.reset();
     this.disconnect();
     this.key = undefined;
@@ -165,7 +170,7 @@ export class Chat {
     this.emit({ type: "reset" });
     this.state();
   }
-  async persist() {
+  async persist(strict = false) {
     const key = this.key,
       copy = structuredClone(this.chats);
     // A restart is equivalent to losing HTTP. Save the fallback in the
@@ -180,6 +185,7 @@ export class Chat {
     try {
       await this.writes;
     } catch {
+      if (strict) throw Error("Не удалось сохранить историю на компьютере.");
       this.error = "Не удалось сохранить историю на компьютере.";
       this.state();
     }
@@ -233,7 +239,7 @@ export class Chat {
         tab: c.tab,
         hasMessages: !!(c.turns.length || c.notes?.length),
         unread: unread([c]).count,
-        title: c.turns[0]?.prompt.slice(0, 70) || "Новый чат",
+        title: c.name || c.turns[0]?.prompt.slice(0, 70) || "Новый чат",
       })),
       files: (this.files?.get(this.chats[0]?.id) || []).map((f) => ({
         name: f.name,
@@ -261,6 +267,7 @@ export class Chat {
   async refresh(link) {
     const key = "relay.direct." + scope(link);
     if (key !== this.key) {
+      this.resetHistory?.();
       this.integrations?.reset();
       this.disconnect();
       this.jump = null;
@@ -274,7 +281,7 @@ export class Chat {
       const saved = this.store.get(key);
       this.chats = Array.isArray(saved)
         ? structuredClone(saved).filter(
-            (t, i) => i === 0 || t.turns.length || t.notes?.length,
+            (t, i) => i === 0 || t.name || t.turns.length || t.notes?.length,
           )
         : [];
       if (!this.chats.length) this.chats = [fresh()];
@@ -310,7 +317,31 @@ export class Chat {
     )
       this.chats[0].model = this.models[0];
   }
+  async rewind(c, index, history) {
+    const tail = c.turns.slice(index), target = tail[0];
+    const plan = await history.plan(tail);
+    if (!await this.confirmRollback(target, tail.length, plan)) return;
+    if (this.chats[0] !== c || this.disposed) return;
+    const rejected = new Set(tail.map(t => t.turn));
+    const updated = {
+      ...c, turns: c.turns.slice(0, index), model: target.model,
+      notes: c.notes?.filter(n => !rejected.has(n.turn || n.inside) && n.seq <= target.noteSeq),
+      discarded: [...(c.discarded || []), ...rejected,
+        ...(c.notes || []).filter(n => n.seq > target.noteSeq).map(n => n.id)].slice(-1000),
+    };
+    const commit = async () => {
+      if (this.chats[0] !== c) throw Error("Диалог изменился.");
+      this.chats[0] = updated;
+      try { await this.persist(true); }
+      catch (e) { if (this.chats[0] === updated) this.chats[0] = c; throw e; }
+    };
+    await history.restore(plan, commit);
+    this.files?.delete(c.id);
+    this.emit({ type: "rewound", id: c.id, text: target.prompt, model: target.model });
+    await history.prune(this.chats).catch(() => {});
+  }
   async handle(msg) {
+    if (this.rewinding) return;
     if (msg?.type === "stop") {
       if (this.abort) this.stopped = true;
       this.abort?.abort();
@@ -356,23 +387,49 @@ export class Chat {
         await this.store.update(key, prefs);
         return;
       }
-      if (msg.type === "new") {
+      if (msg.type === "rename" && this.rename && c.id === msg.id) {
+        const name = await this.rename(c);
+        if (typeof name !== "string" || this.chats[0] !== c) return;
+        c.name = name.trim().replace(/\s+/g, " ").slice(0, 100) || undefined;
+      } else if (["review", "rows", "rewind"].includes(msg.type)) {
+        if (msg.id !== c.id || !msg.turn) return;
+        const index = c.turns.findIndex(t => t.turn === msg.turn);
+        const t = c.turns[index];
+        if (!t?.changes?.id) return;
+        try {
+          const history = this.history?.();
+          if (!history) throw Error("Откройте исходную доверенную папку проекта.");
+          if (msg.type === "review") await this.review(history, t, msg.index);
+          if (msg.type === "rows") {
+            const data = await history.record(t);
+            this.emit({ type: "rows", id: c.id, turn: t.turn, rows: data.files.map(row) });
+          }
+          if (msg.type === "rewind") {
+            let unlock;
+            this.rewinding = new Promise(resolve => { unlock = resolve; });
+            this.state();
+            try { await this.rewind(c, index, history); }
+            finally { this.rewinding = null; unlock(); }
+          }
+        } catch (e) { this.error = "История проекта. " + e.message; }
+        return;
+      } else if (msg.type === "new") {
         ensure(
-          this.chats.filter((t) => !t.turns.length).length < 10,
+          this.chats.filter((t) => !t.name && !t.turns.length).length < 10,
           "Закройте одну из пустых вкладок.",
         );
         this.chats.unshift(fresh(c.model));
       } else if (msg.type === "closeOthers") {
         for (const t of this.chats.slice(1)) delete t.tab;
         this.chats = this.chats.filter(
-          (t) => t === c || t.turns.length || t.notes?.length,
+          (t) => t === c || t.name || t.turns.length || t.notes?.length,
         );
       } else if (msg.type === "delete" || msg.type === "close") {
         const index = this.chats.findIndex((t) => t.id === msg.id);
         if (index < 0 || (msg.type === "delete" && index !== 0)) return;
         const t = this.chats[index];
         delete t.tab;
-        if (!(t.turns.length || t.notes?.length) || msg.type === "delete") {
+        if (!(t.name || t.turns.length || t.notes?.length) || msg.type === "delete") {
           this.chats.splice(index, 1);
           this.files?.delete(t.id);
         }
@@ -416,6 +473,7 @@ export class Chat {
           actions = [];
         this.abort = new AbortController();
         const turn = "msg_" + randomUUID();
+        const noteSeq = c.notes?.at(-1)?.seq || 0;
         this.pending = {
           prompt,
           model: direct ? "Codex · PNG" : model,
@@ -441,6 +499,22 @@ export class Chat {
             agent?.direct,
             "Откройте доверенную папку проекта для сохранения PNG.",
           );
+        let history, start, changes;
+        try {
+          history = this.history?.();
+          start = await history?.scan(signal);
+        } catch (e) {
+          if (signal.aborted) throw e;
+          ensure(false, "Не удалось создать снимок проекта. Запрос не отправлен. " + e.message);
+        }
+        const capture = async () => {
+          if (!history) return;
+          try { changes = await history.finish(start, turn); }
+          catch (e) {
+            changes = { unavailable: true };
+            this.error = "Не удалось зафиксировать изменения проекта. " + e.message;
+          }
+        };
         let reply;
         try {
           const extra = !direct && agent && await this.integrations?.prepare(agent,prompt,files,report,signal);
@@ -454,7 +528,7 @@ export class Chat {
                 beforeDot: async () => {
                   if (!this.dotEnabled) return;
                   signal.throwIfAborted();
-                  this.backup = { turn, model, prompt, names, actions, interrupted: true };
+                  this.backup = { turn, model, prompt, names, actions, noteSeq, interrupted: true };
                   await this.persist();
                 },
                 agent,
@@ -469,14 +543,17 @@ export class Chat {
                 },
               });
         } catch (e) {
+          await capture();
+          if (!this.chats.includes(c)) return;
           if (this.backup) {
             const fallback = this.backup;
             this.backup = null;
-            if (!this.chats.includes(c)) return;
             if (this.stopped) {
+              if (changes) appendTurn(c, { turn, model, prompt, names, actions, noteSeq, changes, failed: reason(e) });
               await this.persist();
               throw e;
             }
+            fallback.changes = changes;
             if (fallback.interrupted) fallback.interrupted = reason(e);
             else {
               this.files?.delete(c.id);
@@ -486,6 +563,14 @@ export class Chat {
             c.model = model;
             this.pending = null;
             await this.save();
+            await history?.prune(this.chats).catch(() => {});
+            return;
+          }
+          if (changes) {
+            appendTurn(c, { turn, model, prompt, names, actions, noteSeq, changes, failed: reason(e) });
+            this.pending = null;
+            await this.save();
+            await history.prune(this.chats).catch(() => {});
             return;
           }
           if (!actions.some((a) => a.image)) throw e;
@@ -494,11 +579,15 @@ export class Chat {
             reason(e) +
             " Проверьте созданное изображение перед повтором.";
         }
+        await capture();
+        if (!this.chats.includes(c)) return;
         const pos = reply.indexOf("\n\n");
         this.files?.delete(c.id);
         this.backup = null;
         appendTurn(c, {
           turn,
+          noteSeq,
+          changes,
           direct: !!direct,
           names,
           actions,
@@ -513,6 +602,7 @@ export class Chat {
         this.balance = "Обновление баланса…";
         this.state();
         await this.save();
+        await history?.prune(this.chats).catch(() => {});
         this.balance = await quota(
           link,
           AbortSignal.timeout(4000),
@@ -521,6 +611,7 @@ export class Chat {
         return;
       } else return;
       await this.save();
+      if (msg.type === "delete") await this.history?.()?.prune(this.chats).catch(() => {});
     } catch (e) {
       this.error = reason(e);
       if (this.pending && !this.pending.direct)

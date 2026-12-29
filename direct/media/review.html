@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src %SOURCE%; script-src 'nonce-%NONCE%'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="%MEDIA%/review.css">
+  <title>Изменения</title>
+</head>
+<body>
+  <header>
+    <h1 id="prompt"></h1>
+    <div id="totals"><strong id="count"></strong><button id="fold">Свернуть все</button></div>
+  </header>
+  <div class="layout">
+    <nav aria-label="Изменённые файлы"></nav>
+    <main></main>
+  </div>
+  <script nonce="%NONCE%" src="%MEDIA%/review.js"></script>
+</body>
+</html>

@@ -170,6 +170,10 @@ function relayMenus({ $, el, post, choose }) {
     close();
     post("closeOthers");
   };
+  $("rename").onclick = () => {
+    close();
+    post("rename", { id: currentId });
+  };
   $("delete").onclick = () => {
     close();
     post("delete", { id: currentId });
@@ -235,6 +239,7 @@ function relayMenus({ $, el, post, choose }) {
       el(btn, "span", "name", item.title);
       if (item.unread) el(btn, "span", "dotBadge", String(item.unread));
       btn.title = item.title;
+      btn.ondblclick = () => post("rename", { id: item.id });
       btn.setAttribute("role", "tab");
       btn.setAttribute("aria-selected", String(selected));
       btn.onclick = () => {

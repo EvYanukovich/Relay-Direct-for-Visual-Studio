@@ -122,7 +122,7 @@
   }
   function controls() {
     for (const node of document.querySelectorAll(
-      "header button,#delete,#refresh,#model,#effort button,#attach,#permission,#files button",
+      "header button,#delete,#rename,#refresh,#model,#effort button,#attach,#permission,#files button,.changes button,.rewind",
     ))
       node.disabled =
         sending || state.busy || (!state.current && node.id !== "refresh");
@@ -135,7 +135,7 @@
       node.disabled = !!(state.busy || sending);
     if (!state.models?.length) models.disabled = true;
     $("delete").disabled ||= !(
-      state.current?.turns.length || state.current?.notes?.length
+      state.current?.name || state.current?.turns.length || state.current?.notes?.length
     );
     $("send").hidden = !!state.pending;
     $("stop").hidden = !state.pending;
@@ -264,8 +264,26 @@
   $("integrations").onclick = () => post("integrations");
   $("refresh").onclick = () => post("refresh");
   const dot = dotMessages({ $, post, feed, bot });
+  const cards = changeCards({ el, feed, post });
   window.addEventListener("message", (e) => {
     const m = e.data;
+    if (m.type === "rows") {
+      if (m.id === state.current?.id) cards.receive(m);
+      return;
+    }
+    if (m.type === "rewound") {
+      cards.reset();
+      images.clear(m.id);
+      drafts.set(m.id, m.text);
+      selected.set(m.id, m.model);
+      if (state.current?.id === m.id) {
+        chosen = m.model;
+        draft.value = m.text;
+        draft.focus();
+        draft.setSelectionRange(m.text.length, m.text.length);
+      }
+      return;
+    }
     if (m.type === "auth") { authState(m); return; }
     if (m.type === "insert") {
       if (m.id === state.current?.id && !draft.readOnly) {
@@ -284,6 +302,7 @@
       return;
     }
     if (m.type === "reset") {
+      cards.reset();
       drafts.clear();
       selected.clear();
       chosen = undefined;
@@ -310,6 +329,7 @@
       c = m.current,
       changed = prev?.id !== c?.id;
     if (changed) {
+      cards.reset();
       if (prev && m.chats.some((t) => t.id === prev.id))
         drafts.set(prev.id, draft.value);
       draft.value = drafts.get(c?.id) || "";
@@ -335,6 +355,7 @@
       changed ||
       !!m.pending !== !!state.pending ||
       c?.turns.length !== prev?.turns.length ||
+      c?.turns.at(-1)?.turn !== prev?.turns.at(-1)?.turn ||
       !feed.childNodes.length;
     const x = m.integrations || {}, plug = $("integrations");
     plug.disabled = !!m.busy;
@@ -397,17 +418,20 @@
       );
       for (const [i, t] of turns.entries()) {
         for (const n of incoming) if (n.at === i) dot.append(n);
-        el(feed, "div", "user", t.prompt);
+        cards.question(c, t);
         extras(t);
         for (const n of notes)
           if (n.inside && n.inside === t.turn) dot.append(n);
-        if (t.interrupted) {
+        if (t.failed) {
+          el(feed, "article", "meta", t.failed);
+        } else if (t.interrupted) {
           const issue = typeof t.interrupted === "string" ? t.interrupted : "Ожидание прервано.";
           el(feed, "article", "meta", issue + " Если Dot завершит запрос, ответ появится здесь. Автоповтора нет.");
         } else {
           const item = bot(t);
           if (t.delivery) item.id = "note-" + t.delivery.id;
         }
+        cards.summary(c, t);
       }
       for (const n of incoming) if (n.at >= turns.length) dot.append(n);
       if (m.pending) {

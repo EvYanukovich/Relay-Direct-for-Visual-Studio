@@ -103,7 +103,7 @@ function must(ok, msg = "Недопустимый параметр") {
 }
 const omit =
   /^(?:\.git|\.ssh|\.gnupg|\.aws|\.cursor|\.vscode|node_modules|\.venv|\.idea)$/i;
-const hidden = (n) => omit.test(n) || sensitive(n);
+export const hidden = (n) => omit.test(n) || sensitive(n);
 function inside(root, target) {
   const rel = path.relative(root, target);
   return (

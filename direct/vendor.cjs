@@ -1,4 +1,5 @@
 module.exports = {
+  structuredPatch: require("diff").structuredPatch,
   yaml: require("js-yaml"),
   match: require("picomatch"),
   jsonc: require("jsonc-parser"),

@@ -108,6 +108,34 @@ main {
   padding: 10px 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  display: flow-root;
+}
+.user .rewind { float:right; margin:-4px -6px -3px 6px; color:var(--muted) }
+.rewind:hover { color:var(--vscode-foreground) }
+.changes,.emptyChanges { margin:-9px 0 22px; font-size:12px; color:var(--muted) }
+.changes { border:1px solid var(--line); border-radius:12px; overflow:hidden; container-type:inline-size }
+.changeHead,.changeFile,.moreFiles,.lineCounts,.rewind { display:flex; align-items:center; gap:5px }
+.changeHead { flex-wrap:wrap; padding:9px 10px; background:color-mix(in srgb,currentColor 6%,transparent); border-bottom:1px solid var(--line) }
+.changeTitle { flex:1 0 auto }
+.changeIcon { display:grid; place-items:center; background:var(--panel); border-radius:9px; width:36px; height:36px; margin-right:5px }
+.changeIcon svg { width:21px; height:21px }
+.changeTitle strong { display:block; font-size:13px; color:var(--vscode-foreground,#eee) }
+.changes button { color:var(--vscode-foreground,#eee) }
+.changes .review { border:1px solid var(--line); padding:4px 9px; border-radius:10px; font-weight:500; max-width:100% }
+.changeHead .rewind svg { width:14px; height:14px }
+.lineCounts { font-variant-numeric:tabular-nums; white-space:nowrap; font-size:12px }
+.added { color:var(--vscode-gitDecoration-addedResourceForeground,#47ca86) }
+.removed { color:var(--vscode-gitDecoration-deletedResourceForeground,#ff756e) }
+.changeFile,.moreFiles { width:100%; padding:8px 11px; border-radius:0; text-align:left }
+.changeFile .name { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--muted); min-width:0 }
+.changeFiles { max-height:40vh; overflow:auto }
+.moreFiles { border-top:1px solid var(--line); background:color-mix(in srgb,currentColor 5%,transparent) }
+@container (max-width:420px) {
+  .changes .review { width:100% }
+}
+@container (max-width:265px) { .changeIcon {display:none} }
+@container (max-width:225px) {
+  .changes .rewind { font-size:0; gap:0 }
 }
 article {
   overflow-wrap: anywhere;

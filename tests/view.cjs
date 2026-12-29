@@ -24,10 +24,10 @@ const { chromium } = require(
     });
     await page.route("**/*", (route) => {
       const file = new URL(route.request().url()).pathname.slice(1);
-      if (file === "")
+      if (file === "" || file === "review")
         return route.fulfill({
           contentType: "text/html",
-          body: readFileSync(resolve(media, "index.html"), "utf8")
+          body: readFileSync(resolve(media, file === "review" ? "review.html" : "index.html"), "utf8")
             .replaceAll("%SOURCE%", "'self'")
             .replaceAll("%NONCE%", "abC123")
             .replaceAll("%MEDIA%", "https://ui.test"),
@@ -37,7 +37,7 @@ const { chromium } = require(
           path: resolve(tools, "markdown-it/dist", file),
         });
       if (
-        ["view.css", "view.js", "menus.js", "dot.js", "images.js"].includes(
+        ["view.css", "view.js", "menus.js", "dot.js", "images.js", "changes.js", "review.css", "review.js"].includes(
           file,
         )
       )
@@ -127,6 +127,9 @@ const { chromium } = require(
       "Начните новый чат",
     );
     assert.equal(await page.locator(".tab").count(), 2);
+    await page.click("#more");
+    await page.click("#rename");
+    assert.deepEqual(await page.evaluate(()=>window.calls.pop()), {type:"rename",id:"a"});
     await page.click("#history");
     assert.equal(await page.locator("#historyMenu button").count(), 3);
     await page.keyboard.press("Escape");
@@ -330,6 +333,35 @@ const { chromium } = require(
     assert.equal(await page.locator("#image-output").inputValue(), "");
     await page.click("#imageExit");
     assert.equal(await page.locator("#model").isVisible(), true);
+    const changedFiles = [
+      {name:"direct/dot.mjs",plus:67,minus:5,kind:"M"},
+      {name:"direct/chat.mjs",plus:60,minus:21,kind:"M"},
+      {name:"direct/extension.cjs",plus:3,minus:5,kind:"M"},
+      {name:"direct/media/very-long-file-name-new-123456789.js",plus:4,minus:0,kind:"A"},
+      {name:"old.md",plus:0,minus:3,kind:"D"},
+    ];
+    const revision = {turn:"msg_abc",prompt:"Обнови доставку сообщений Dot",answer:"Готово.",title:"Relay · dot",
+      changes:{id:"hash",plus:134,minus:34,count:5,rows:changedFiles.slice(0,3)}};
+    await page.setViewportSize({width:540,height:730});
+    await push({...state,current:{id:"a", model:"dot",turns:[revision]}});
+    assert.equal(await page.locator(".changeFile").count(),3);
+    if(process.env.CHANGE_PREVIEW) await page.screenshot({path:process.env.CHANGE_PREVIEW+".png"});
+    await page.click(".moreFiles");
+    assert.deepEqual(await page.evaluate(()=>window.calls.pop()),{type:"rows",id:"a",turn:"msg_abc"});
+    await push({type:"rows",id:"a",turn:"msg_abc",rows:changedFiles});
+    assert.equal(await page.locator(".changeFile").count(),5);
+    await page.setViewportSize({width:280,height:700});
+    assert.ok(await page.locator(".changes").evaluate(el=>el.scrollHeight<=el.clientHeight+1));
+    if(process.env.CHANGE_PREVIEW) await page.screenshot({path:process.env.CHANGE_PREVIEW+"-small.png"});
+    assert.equal(await page.evaluate(()=>document.querySelector("#feed").scrollWidth <= document.querySelector("#feed").clientWidth),true);
+    await page.locator(".changeFile").last().click();
+    assert.deepEqual(await page.evaluate(()=>window.calls.pop()),{type:"review",id:"a",turn:"msg_abc",index:4});
+    await page.click(".user .rewind");
+    assert.deepEqual(await page.evaluate(()=>window.calls.pop()),{type:"rewind",id:"a",turn:"msg_abc"});
+    await push({type:"rewound",id:"a",text:revision.prompt,model:"dot"});
+    await push(state);
+    assert.equal(await page.inputValue("#draft"),revision.prompt);
+    await page.setViewportSize({width:315,height:610});
     await page.locator("#authSettings").click();
     assert.equal(await page.evaluate(()=>window.calls.at(-1).type),"authOpen");
     await push({type:"auth",connected:true,open:true,busy:false,base:"https://example.test/v1"});
@@ -341,6 +373,24 @@ const { chromium } = require(
     await push({type:"auth",connected:false,open:true,busy:false});
     assert.equal(await page.locator("#authKey").inputValue(),"");
     assert.equal(await page.locator("#authLogout").isVisible(),false);
+    await page.setViewportSize({width:980,height:590});
+    await page.goto("https://ui.test/review");
+    await push({type:"summary",files:changedFiles,prompt:revision.prompt,plus:134,minus:34});
+    await page.waitForFunction(()=>window.calls.some(m=>m.type==="diff"));
+    for (let i=0;i<5;i++) await push({type:"diff",index:i,hunks:[
+      {oldStart:10,oldLines:3,newStart:10,newLines:4,
+       lines:[" function deliver() {","-  send();","+  await send();","+  return true;"," }"]},
+    ]});
+    assert.equal(await page.locator(".add").count(),10);
+    assert.equal(await page.locator(".del .code").first().innerText(),"  send();");
+    assert.equal(await page.locator(".add .number").nth(1).innerText(),"11");
+    if(process.env.CHANGE_PREVIEW) await page.screenshot({path:process.env.CHANGE_PREVIEW+"-review.png"});
+    await page.click("#fold");
+    assert.equal(await page.locator("details[open]").count(),0);
+    await page.locator("nav button").nth(2).click();
+    assert.equal(await page.locator("details[open]").count(),1);
+    await push({type:"diff",index:2,hunks:[{oldStart:1,newStart:1,lines:["+<img src=x onerror=alert(1)>"]}]});
+    assert.equal(await page.locator("img").count(),0);
     assert.deepEqual(err, []);
     console.log(
       "Passed webview, markdown, double Enter, cancellation, draft, CSP",

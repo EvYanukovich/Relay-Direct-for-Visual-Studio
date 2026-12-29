@@ -123,7 +123,7 @@ export function unread(chats) {
           id: note.id,
           chat: c.id,
           seq: note.seq,
-          title: c.turns[0]?.prompt.slice(0, 55) || "Чат Dot",
+          title: c.name || c.turns[0]?.prompt.slice(0, 55) || "Чат Dot",
         };
     }
   return { count, first };
@@ -198,12 +198,13 @@ export function collect(chats, events, pending, key) {
     )
       continue;
     const chat = chats.find((c) => c.id === e.chat);
-    if (!chat) continue;
+    if (!chat || chat.discarded?.includes(e.turn) || chat.discarded?.includes(e.message_id)) continue;
     const notes = (chat.notes ??= []);
     if (notes.some((n) => n.id === e.message_id)) continue;
     const during = pending?.id === chat.id && pending.turn === e.turn;
     notes.push({
       id: e.message_id,
+      turn: e.turn,
       seq: Number.isSafeInteger(e.sequence) ? e.sequence : e.created * 1000,
       text: clean(e.text, key),
       created: e.created,
