@@ -105,6 +105,8 @@ test("Dot progress, tool steps, WS before HTTP and duplicate replay", async t =>
   await until(() => f.saved[0].turns[1].answer === "late");
   next.drop();
   await next.done;
+  assert.equal(f.state.finished.ok, true);
+  assert.equal(f.state.finished.pause, false);
   assert.deepEqual(f.state.current.turns.map(t => t.answer), ["normal", "late"]);
   assert.equal(f.state.inbox.count, 1);
   assert.equal(f.posts.length, 2);
@@ -115,6 +117,7 @@ test("lost HTTP, closed tab, restart and WS replay recover only the original que
   const a = await f.send("lost");
   a.drop();
   await a.done;
+  assert.equal(f.state.finished.ok, false);
   assert.ok(f.state.current.turns[0].interrupted);
   const b = await f.send("next");
   assert.equal(b.body.messages.length, 1);

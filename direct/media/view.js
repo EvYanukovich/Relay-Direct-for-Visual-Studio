@@ -5,10 +5,12 @@
     .markdownit({ html: false, linkify: false, breaks: true })
     .disable(["image", "link", "autolink"]);
   const drafts = new Map(),
+    paused = new Map(),
     draft = $("draft"),
     feed = $("feed"),
     models = $("model");
   let state = {},
+    flight,
     sending = false,
     chosen;
   const post = (type, data = {}) => api.postMessage({ type, ...data });
@@ -137,12 +139,20 @@
     $("delete").disabled ||= !(
       state.current?.name || state.current?.turns.length || state.current?.notes?.length
     );
-    $("send").hidden = !!state.pending;
+    const queued = flight && flight.id === state.current?.id;
     $("stop").hidden = !state.pending;
-    draft.readOnly = !!state.pending || sending;
+    $("send").setAttribute("aria-label", queued ? "В очередь" : "Отправить");
+    if (queued) {
+      draft.placeholder = "Уточнение · Enter отправит после ответа";
+      $("send").title = "В очередь после ответа · Enter";
+    }
     $("authSettings").disabled = !!(state.busy || sending || authWorking);
+    if (queued) {
+      $("send").disabled = !draft.value.trim() || flight.stopped;
+      return;
+    }
     $("send").disabled = !!(
-      sending ||
+      flight ||
       state.busy ||
       (!draft.value.trim() && (!!images.settings() || !state.files?.length)) ||
       loading ||
@@ -152,16 +162,80 @@
         !/^\/relay-(models|quota)$/i.test(draft.value.trim()))
     );
   }
-  function send() {
-    if ($("send").disabled || state.pending) return;
+  function hold(id, texts) {
+    if (texts.length) paused.set(id, [...texts, ...(paused.get(id) || [])]);
+  }
+  function renderQueue() {
+    const box = $("outbox"), id = state.current?.id;
+    box.replaceChildren();
+    function group(title, list) {
+      if (!list?.length) return;
+      el(box, "div", "caption", title + " · " + list.length);
+      list.forEach((text, index) => {
+        const row = el(box, "div", "queued");
+        const edit = el(row, "button", "edit", text);
+        edit.title = "Вернуть в поле ввода\n" + text;
+        const remove = el(row, "button", "remove", "×");
+        remove.title = "Убрать сообщение";
+        remove.setAttribute("aria-label", remove.title);
+        remove.onclick = () => {
+          list.splice(index, 1);
+          renderQueue();
+        };
+        edit.onclick = () => {
+          list.splice(index, 1);
+          if (draft.value) hold(id, [draft.value]);
+          draft.value = text;
+          renderQueue();
+          controls();
+          draft.focus();
+        };
+      });
+    }
+    if (flight && flight.id === id) group("После ответа", flight.queue);
+    group("Не отправлено", paused.get(id));
+    box.hidden = !box.childElementCount;
+  }
+  function submit(text, queue, image) {
+    const id = state.current.id;
+    const request = crypto.randomUUID();
+    flight = { id, request, text, queue };
     sending = true;
+    renderQueue();
     controls();
     post("send", {
-      text: draft.value.trim() ? draft.value : "Проанализируй вложения.",
-      image: images.settings(),
+      text: text.trim() ? text : "Проанализируй вложения.",
+      image,
       model: models.value,
-      id: state.current.id,
+      id, request,
     });
+  }
+  function send() {
+    if ($("send").disabled) return;
+    const text = draft.value;
+    draft.value = "";
+    if (flight) {
+      flight.queue.push(text);
+      renderQueue();
+      controls();
+    } else submit(text, [], images.settings());
+    draft.focus();
+  }
+  function finish(result) {
+    if (!flight || result?.request !== flight.request || result.id !== flight.id) return;
+    const { id, text, queue, stopped } = flight;
+    flight = undefined;
+    const here = id === state.current?.id;
+    if (result.ok) {
+      images.clear(id);
+      if (here && !stopped && !result.pause && !state.busy && !state.files?.length)
+        return queue;
+    } else if (text.trim()) {
+      if (here ? draft.value : drafts.get(id)) queue.unshift(text);
+      else if (here) draft.value = text;
+      else drafts.set(id, text);
+    }
+    hold(id, queue);
   }
   let loading = false;
   const withID = (type, data = {}) =>
@@ -246,7 +320,16 @@
     }
   };
   $("send").onclick = send;
-  $("stop").onclick = () => post("stop");
+  $("stop").onclick = () => {
+    if (flight) {
+      flight.stopped = true;
+      hold(flight.id, flight.queue.splice(0));
+      renderQueue();
+      controls();
+    }
+    post("stop");
+    draft.focus();
+  };
   const selected = new Map();
   const menus = relayMenus({
     $,
@@ -286,7 +369,7 @@
     }
     if (m.type === "auth") { authState(m); return; }
     if (m.type === "insert") {
-      if (m.id === state.current?.id && !draft.readOnly) {
+      if (m.id === state.current?.id) {
         draft.value = m.text + " " + draft.value;
         controls();
         draft.focus();
@@ -304,6 +387,11 @@
     if (m.type === "reset") {
       cards.reset();
       drafts.clear();
+      paused.clear();
+      flight = undefined;
+      sending = false;
+      $("outbox").replaceChildren();
+      $("outbox").hidden = true;
       selected.clear();
       chosen = undefined;
       state = {};
@@ -313,14 +401,6 @@
       return;
     }
     if (m.type === "focus") {
-      draft.focus();
-      return;
-    }
-    if (m.type === "clear") {
-      images.clear(m.id || state.current?.id);
-      drafts.delete(m.id || state.current?.id);
-      if (m.id && m.id !== state.current?.id) return;
-      draft.value = "";
       draft.focus();
       return;
     }
@@ -339,7 +419,7 @@
       chosen = m.pending.model;
       selected.set(c.id, chosen);
     }
-    for (const map of [drafts, selected])
+    for (const map of [drafts, selected, paused])
       for (const id of map.keys())
         if (!m.chats.some((t) => t.id === id)) map.delete(id);
     const oldScroll = feed.scrollTop;
@@ -363,11 +443,13 @@
     plug.title = "Интеграции Cursor\nПравила " + (x.rules ? "вкл." : "выкл.") +
       " · Навыки " + (x.skills ? "вкл." : "выкл.") + " · MCP " + (x.mcp || 0);
     state = m;
+    const active = flight;
+    const next = finish(m.finished);
     loading = false;
     $("permission").textContent = m.permission === "auto" ? "Auto" : "Manual";
     $("permission").classList.toggle("auto", m.permission === "auto");
     $("files").replaceChildren();
-    $("files").hidden = !m.files?.length;
+    $("files").hidden = !!m.pending || !m.files?.length;
     m.files?.forEach((f, index) => {
       const b = el($("files"), "button", "file");
       el(b, "span", "name", f.name);
@@ -375,12 +457,13 @@
       b.title = "Убрать " + f.name + " · " + Math.ceil(f.size / 1024) + " КБ";
       b.onclick = () => withID("remove", { index });
     });
-    sending = false;
+    sending = !!flight && !m.running && !m.pending;
     const model = chosen || c?.model;
     models.value = m.models.includes(model) ? model : "";
     menus.update(m);
     renderEffort();
     images.sync(m);
+    if (changed || active !== flight) renderQueue();
     dot.update(m);
     $("balance").textContent =
       m.balance.split("\n")[0].replace("Relay · остаток ", "Осталось ") ||
@@ -444,7 +527,8 @@
       feed.scrollTop =
         noteChange && !changed && !m.pending ? oldScroll : feed.scrollHeight;
     }
-    controls();
+    if (next?.length) submit(next.shift(), next);
+    else controls();
     if (!authOpen && (changed || m.error)) draft.focus({ preventScroll: true });
     dot.reveal(m);
   });

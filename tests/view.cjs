@@ -6,6 +6,55 @@ const tools = resolve(process.argv[2], "node_modules");
 const { chromium } = require(
   process.env.PLAYWRIGHT_MODULE || resolve(tools, "playwright"),
 );
+async function checkConversation(page, push) {
+  const { Chat } = await import("../direct/chat.mjs");
+  const requests = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const server = require("node:http").createServer(async (req, res) => {
+    const send = obj => res.end(JSON.stringify(obj));
+    if (req.url.startsWith("/v1/models")) return send({ data: [{ id: "luna" }] });
+    if (req.url.startsWith("/v1/quota")) return send({ limit: 10, spent: 0 });
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    requests.push(JSON.parse(raw).messages.map(m => m.content));
+    if (requests.length === 1) await gate;
+    send({ choices: [{ message: { content: "reply " + requests.length } }] });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const store = new Map();
+  store.update = (key, value) => store.set(key, value);
+  const chat = new Chat(store, m => push(structuredClone(m)), false, async () => ({
+    base: "http://127.0.0.1:" + server.address().port + "/v1", key: "rl_" + "a".repeat(34),
+  }));
+  try {
+    await page.exposeFunction("relayMessage", m => chat.handle(m));
+    await page.evaluate(() => { window.calls.push = window.relayMessage; });
+    await push({type:"auth",connected:true,open:false,busy:false});
+    await chat.handle({type:"ready"});
+    await page.locator("#model").waitFor({state:"visible"});
+    await page.fill("#draft","task");
+    await page.press("#draft","Enter");
+    await page.locator("#stop").waitFor();
+    await page.fill("#draft","clarification");
+    await page.press("#draft","Enter");
+    await page.fill("#draft","unfinished");
+    assert.equal(await page.locator("#outbox .edit").innerText(), "clarification");
+    assert.equal(await page.evaluate(() => document.body.scrollWidth),315);
+    if (process.env.QUEUE_PREVIEW) await page.screenshot({path:process.env.QUEUE_PREVIEW});
+    release();
+    await page.waitForFunction(() => document.querySelectorAll(".answer").length === 2);
+    await page.locator("#model:enabled").waitFor();
+    assert.deepEqual(requests, [["task"],["task","reply 1","clarification"]]);
+    assert.equal(await page.inputValue("#draft"),"unfinished");
+    assert.equal(await page.isVisible("#outbox"),false);
+  } finally {
+    release();
+    chat.dispose();
+    server.closeAllConnections();
+    server.close();
+  }
+}
 (async () => {
   const browser = await chromium.launch({ executablePath: process.argv[3] });
   try {
@@ -173,6 +222,13 @@ const { chromium } = require(
       await page.evaluate(() => window.calls.map((m) => m.type)),
       ["ready", "send"],
     );
+    const lastSend = () => page.evaluate(() => window.calls.findLast(m => m.type === "send"));
+    const finish = async (ok, extra = {}) => {
+      const { id, request } = await lastSend();
+      await push({ ...state, finished: { id, request, ok }, ...extra });
+    };
+    assert.equal(await page.inputValue("#draft"), "");
+    await page.keyboard.type("draft");
     await push({
       ...state,
       pending: { prompt: "Тест", model: "dot" },
@@ -180,11 +236,74 @@ const { chromium } = require(
     });
     await push({ ...state, busy: true, pending: { prompt: "Тест", model: "dot", progress: "Сообщение доставлено Dot." } });
     assert.match(await page.locator("#feed").innerText(), /доставлено/);
+    assert.equal(await page.inputValue("#draft"), "draft");
+    await page.fill("#draft", "");
     await page.click("#stop");
     assert.equal(await page.evaluate(() => window.calls.at(-1).type), "stop");
-    await push({ ...state, error: "Ошибка" });
+    await finish(false, { error: "Ошибка" });
     assert.equal(await page.inputValue("#draft"), "/relay dot Тест");
-    await push({ type: "clear" });
+    const enter = async text => {
+      await page.fill("#draft", text);
+      await page.press("#draft", "Enter");
+    };
+    const pending = { ...state, running:"a", busy:true, pending:{ prompt:"Тест", model:"dot" } };
+    await enter("/relay dot Тест");
+    const original = await lastSend();
+    await push({ ...pending, files:[{name:"test.txt",size:5}] });
+    await enter("first");
+    await enter("second");
+    await enter("third");
+    await page.locator("#outbox .remove").nth(1).click();
+    await page.locator("#outbox .edit").last().click();
+    assert.equal(await page.inputValue("#draft"),"third");
+    await page.press("#draft","Shift+Enter");
+    await page.keyboard.type("line");
+    await page.click("#send");
+    await page.keyboard.type("new draft");
+    assert.deepEqual(await page.locator("#outbox .edit").allTextContents(), ["first","third\nline"]);
+    await push({...state,busy:true});
+    assert.deepEqual(await lastSend(),original);
+    await finish(true);
+    const firstQueued = await lastSend();
+    assert.equal(firstQueued.text,"first");
+    assert.equal(firstQueued.model,"dot");
+    assert.equal(firstQueued.image,undefined);
+    assert.equal(await page.inputValue("#draft"),"new draft");
+    await push({...state,finished:{id:"a",request:original.request,ok:true}});
+    assert.deepEqual(await lastSend(),firstQueued);
+    await push(pending);
+    await finish(true);
+    assert.equal((await lastSend()).text,"third\nline");
+    await finish(true);
+    assert.equal(await page.inputValue("#draft"),"new draft");
+    assert.equal(await page.isVisible("#outbox"),false);
+    await enter("stop me");
+    await push(pending);
+    await enter("clarification");
+    await page.fill("#draft","keep me");
+    await page.click("#stop");
+    await finish(false);
+    assert.equal(await page.inputValue("#draft"),"keep me");
+    assert.equal((await lastSend()).text,"stop me");
+    assert.deepEqual(await page.locator("#outbox .edit").allTextContents(),["stop me","clarification"]);
+    await page.locator("#outbox .remove").first().click();
+    await page.locator("#outbox .remove").click();
+    await enter("background");
+    await push(pending);
+    await enter("for a");
+    await page.fill("#draft","draft a");
+    const other = {id:"b",model:"dot",turns:[]};
+    await push({...state,current:other,busy:true,running:"a"});
+    await page.fill("#draft","draft b");
+    await finish(true,{current:other});
+    assert.equal(await page.inputValue("#draft"),"draft b");
+    assert.equal(await page.isVisible("#outbox"),false);
+    await push(state);
+    assert.equal(await page.inputValue("#draft"),"draft a");
+    assert.equal((await lastSend()).text,"background");
+    assert.equal(await page.locator("#outbox .edit").innerText(),"for a");
+    await page.locator("#outbox .remove").click();
+    await page.fill("#draft","");
     const restored = { prompt: "Тест", interrupted: true };
     await push({ ...state, current: { ...state.current, turns: [restored] } });
     assert.match(await page.locator("#feed").innerText(), /Автоповтора нет/);
@@ -300,7 +419,7 @@ const { chromium } = require(
         actions: [],
       },
     });
-    await push({ type: "clear", id: "b" });
+    await page.fill("#draft","После картинки");
     art.current.turns.push({
       prompt: "Обложка",
       title: "Codex",
@@ -313,7 +432,9 @@ const { chromium } = require(
         },
       ],
     });
-    await push(art);
+    await finish(true,art);
+    assert.equal(await page.inputValue("#draft"),"После картинки");
+    assert.equal(await page.isVisible("#imagePanel"),false);
     assert.equal(await page.locator("#model").evaluate((b) => b.value), "dot");
     await page.waitForFunction(() => window.calls.at(-1).type === "preview");
     await push({
@@ -373,6 +494,7 @@ const { chromium } = require(
     await push({type:"auth",connected:false,open:true,busy:false});
     assert.equal(await page.locator("#authKey").inputValue(),"");
     assert.equal(await page.locator("#authLogout").isVisible(),false);
+    await checkConversation(page, push);
     await page.setViewportSize({width:980,height:590});
     await page.goto("https://ui.test/review");
     await push({type:"summary",files:changedFiles,prompt:revision.prompt,plus:134,minus:34});
@@ -393,7 +515,7 @@ const { chromium } = require(
     assert.equal(await page.locator("img").count(),0);
     assert.deepEqual(err, []);
     console.log(
-      "Passed webview, markdown, double Enter, cancellation, draft, CSP",
+      "Passed webview, markdown, double Enter, queue, cancellation, chat drafts, CSP",
     );
   } finally {
     await browser.close();

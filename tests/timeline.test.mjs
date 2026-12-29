@@ -149,11 +149,17 @@ test("real chat lifecycle: rename, failed turn, restart, rewind, discarded Dot r
   };
   await start();
   const id = chat.chats[0].id;
-  const send = text=>chat.handle({ type:"send",id,model:"luna",text });
+  let request = 0;
+  const send = text=>chat.handle({ type:"send",id,model:"luna",text,request:++request });
   await send("keep");
+  assert.deepEqual(events.at(-1).finished,{ id,request:1,ok:true });
+  assert.equal(events.at(-1).busy,false);
   await chat.handle({type:"rename",id});
+  assert.deepEqual(events.at(-1).finished,{ id,request:1,ok:true });
   await send("second");
   await send("broken");
+  assert.equal(events.at(-1).finished.ok,false);
+  assert.equal(events.at(-1).finished.request,3);
   const turn = chat.chats[0].turns[1].turn;
   assert.ok(chat.chats[0].turns[2].failed);
   assert.equal(chat.chats[0].turns[2].changes.count,1);

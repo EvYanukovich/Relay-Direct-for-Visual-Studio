@@ -175,6 +175,7 @@ export function collectJobs(chats, events, pending, backup, key, notify) {
     target.answer = [clean(e.notice, key), answer].filter(Boolean).join("\n\n");
     target.title = "Dot · отложенный ответ";
     target.delivery = { id: target.turn, seq: Date.now(), read: !notify };
+    if (e.status === "failed") target.delivery.failed = true;
     delete target.interrupted;
     save = true;
     if (!active) redraw = true;

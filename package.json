@@ -1,7 +1,7 @@
 {
   "name": "relay-direct-build",
   "private": true,
-  "version": "1.6.0",
+  "version": "1.6.1",
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
     "diff": "9.0.0",

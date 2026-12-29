@@ -217,6 +217,27 @@ section {
 #box:focus-within {
   border-color: var(--vscode-focusBorder, #789ada);
 }
+#outbox {
+  max-height: 18vh;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+#outbox .caption { color: var(--muted); padding: 2px 4px }
+#outbox .queued { display: flex; align-items: center }
+#outbox .edit {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.tools:has(#stop:not([hidden])) #attach { display: none }
+.tools:has(#stop:not([hidden])) #send { margin-left: auto }
+#box:has(#stop:not([hidden])) #imagePanel { display: none }
 textarea {
   resize: none;
   display: block;

@@ -153,6 +153,7 @@ export class Chat {
     });
   }
   resetConnection() {
+    this.lastFinished = undefined;
     this.resetHistory?.();
     this.integrations?.reset();
     this.disconnect();
@@ -215,9 +216,12 @@ export class Chat {
     this.state();
     await this.persist();
   }
-  state() {
+  state(finished) {
+    // A hidden webview can miss the final update. Replay the receipt when idle.
+    if (finished) this.lastFinished = finished;
     this.emit({
       type: "state",
+      finished: finished || (!this.busy ? this.lastFinished : undefined),
       models: this.models,
       prices: this.prices,
       integrations: this.integrations?.status(),
@@ -267,6 +271,7 @@ export class Chat {
   async refresh(link) {
     const key = "relay.direct." + scope(link);
     if (key !== this.key) {
+      this.lastFinished = undefined;
       this.resetHistory?.();
       this.integrations?.reset();
       this.disconnect();
@@ -341,7 +346,15 @@ export class Chat {
     await history.prune(this.chats).catch(() => {});
   }
   async handle(msg) {
-    if (this.rewinding) return;
+    // Acknowledge this submission only once, after persistence and quota refresh.
+    // Progress, navigation and incoming Dot events may also emit state updates.
+    const finished = msg?.type === "send"
+      ? { id: msg.id, request: msg.request, ok: false }
+      : undefined;
+    if (this.rewinding) {
+      if (finished) this.state(finished);
+      return;
+    }
     if (msg?.type === "stop") {
       if (this.abort) this.stopped = true;
       this.abort?.abort();
@@ -356,7 +369,7 @@ export class Chat {
       return this.navigate(msg);
     }
     if (this.busy) {
-      this.state();
+      this.state(finished);
       return;
     }
     this.busy = true;
@@ -453,7 +466,7 @@ export class Chat {
           await this.refresh(link);
           this.info =
             info === "/relay-models" ? this.models.join("  ·  ") : this.balance;
-          this.emit({ type: "clear", id: c.id });
+          finished.ok = true;
           return;
         }
         const files = this.files?.get(c.id) || [];
@@ -557,7 +570,8 @@ export class Chat {
             if (fallback.interrupted) fallback.interrupted = reason(e);
             else {
               this.files?.delete(c.id);
-              this.emit({ type: "clear", id: c.id });
+              finished.ok = true;
+              finished.pause = !!fallback.delivery.failed;
             }
             appendTurn(c, fallback);
             c.model = model;
@@ -574,6 +588,7 @@ export class Chat {
             return;
           }
           if (!actions.some((a) => a.image)) throw e;
+          finished.pause = true;
           reply =
             "Codex · PNG сохранён\n\n" +
             reason(e) +
@@ -597,7 +612,7 @@ export class Chat {
           answer: reply.slice(pos + 2),
         });
         c.model = model;
-        this.emit({ type: "clear", id: c.id });
+        finished.ok = true;
         this.pending = null;
         this.balance = "Обновление баланса…";
         this.state();
@@ -617,12 +632,13 @@ export class Chat {
       if (this.pending && !this.pending.direct)
         this.error += " Автоповтора нет. Перед повтором проверьте журнал.";
     } finally {
+      if (finished && (this.stopped || this.error)) finished.pause = true;
       this.busy = false;
       this.stopped = false;
       this.backup = null;
       this.pending = null;
       this.abort = null;
-      this.state();
+      this.state(finished);
     }
   }
 }
