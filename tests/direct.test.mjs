@@ -177,6 +177,79 @@ test(
   },
 );
 
+test("cached model survives outage, GET retries once, POST never replays", async t => {
+  const store = new Map(), logs = [];
+  store.update = (k,v) => store.set(k,structuredClone(v));
+  let models = 0, posts = 0, mode = "flaky", quota = 0;
+  const server = createServer(async (req,res) => {
+    const json = obj => res.end(JSON.stringify(obj));
+    if (req.url.startsWith("/v1/models")) {
+      models++;
+      if (models === 1) return res.destroy();
+      if (mode === "offline") { res.writeHead(503); return res.end(); }
+      if (mode === "denied") { res.writeHead(401); return res.end(); }
+      return json({data:[{id:"luna"}],profiles:{"relay-auto":"auto"}});
+    }
+    if (req.url.startsWith("/v1/quota")) {
+      if (++quota === 1) { res.writeHead(502); return res.end(); }
+      return json({limit:5,spent:0});
+    }
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    assert.equal(JSON.parse(raw).model,"relay-auto");
+    posts++;
+    if (mode === "drop") return res.destroy();
+    if (mode === "html") return res.end("<html>private body</html>");
+    json({choices:[{message:{content:"ok"}}]});
+  });
+  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+  const link = {base:"http://127.0.0.1:"+server.address().port+"/v1",
+    key:"rl_"+"a".repeat(34), report:line => logs.push(line)};
+  const chat = new Chat(store,()=>{},false,async()=>link);
+  t.after(()=>{ chat.dispose(); server.closeAllConnections(); server.close(); });
+  const refresh = () => chat.handle({type:"refresh"});
+  const send = () => chat.handle({type:"send",id:chat.chats[0].id,text:"private prompt",model:"auto"});
+  await refresh();
+  assert.equal(models,2);
+  assert.equal(quota,2);
+  assert.deepEqual(chat.models,["auto","luna"]);
+  mode="offline";
+  await send();
+  assert.equal(models,2);
+  assert.equal(posts,1);
+  await refresh();
+  assert.equal(models,4);
+  assert.match(chat.info,/503.*предыдущий/);
+  await send();
+  assert.equal(posts,2);
+  assert.equal(chat.chats[0].turns.length,2);
+  mode="drop";
+  await send();
+  assert.equal(posts,3);
+  assert.match(chat.error,/Запрос к модели.*(UND_ERR_SOCKET|ECONNRESET|соединение|ответ от Relay)/);
+  mode="html";
+  await send();
+  assert.equal(posts,4);
+  assert.match(chat.error,/некорректный JSON/);
+  assert.doesNotMatch(logs.join(" "),/private|rl_|127\.0\.0\.1/);
+  assert.ok(logs.some(line=>line.includes("Повтор GET")));
+  mode="denied";
+  await refresh();
+  assert.equal(models,5);
+  assert.match(chat.error,/401/);
+  assert.deepEqual(chat.models,[]);
+  assert.equal(chat.catalog,undefined);
+  mode="flaky";
+  await refresh();
+  assert.ok(chat.catalog);
+  mode="offline";
+  link.key="rl_"+"b".repeat(34);
+  await refresh();
+  assert.equal(chat.catalog,undefined);
+  assert.deepEqual(chat.models,[]);
+  assert.match(chat.error,/Каталог моделей.*503/);
+});
+
 test("tariffs use server units and skip offline or excluded routes for mode ranges", () => {
   const route = (id, v, enabled = true) => ({
     id,

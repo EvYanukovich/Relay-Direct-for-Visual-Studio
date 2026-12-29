@@ -5,9 +5,12 @@ const path = require("node:path");
 
 exports.activate = async function (context) {
   const { Chat } = await import("./chat.mjs");
-  const { Accounts, SECRET } = await import("./auth.mjs");
+  const { Accounts, SECRET, verify } = await import("./auth.mjs");
   const { reason, scope } = await import("../relay/relay.mjs");
-  const accounts = new Accounts(context.secrets);
+  const log = vscode.window.createOutputChannel("Relay Direct", { log: true });
+  context.subscriptions.push(log);
+  const monitored = link => ({ ...link, report: line => log.info(line) });
+  const accounts = new Accounts(context.secrets, account => verify(monitored(account)));
   let authBusy = false, editing = false, authError = "", active = null, pendingSync = false, syncing = false;
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
   let view;
@@ -42,7 +45,7 @@ exports.activate = async function (context) {
     }
     return view?.webview.postMessage(msg);
   }
-  const chat = new Chat(context.workspaceState, post, true, () => accounts.connection());
+  const chat = new Chat(context.workspaceState, post, true, async () => monitored(await accounts.connection()));
   chat.notifications = enabled();
   function authState() {
     post({ type:"auth", connected:!!active, base:active?.base || "", open:editing || !active,
@@ -132,7 +135,9 @@ exports.activate = async function (context) {
         await chat.handle(msg);
       });
       const visible = current.onDidChangeVisibility(() => {
-        if (current.visible && active && !editing && !authBusy && !chat.busy) chat.handle({ type: "refresh" });
+        if (!current.visible || !active || editing || authBusy || chat.busy) return;
+        if (chat.models.length && Date.now() - chat.refreshedAt < 60000) chat.state();
+        else void chat.handle({ type: "refresh" });
       });
       current.onDidDispose(() => {
         subscription.dispose();

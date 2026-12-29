@@ -467,7 +467,7 @@
     dot.update(m);
     $("balance").textContent =
       m.balance.split("\n")[0].replace("Relay · остаток ", "Осталось ") ||
-      "Нет подключения";
+      "Баланс недоступен";
     $("balance").title = m.balance;
     for (const id of ["error", "info"]) {
       $(id).hidden = !m[id];

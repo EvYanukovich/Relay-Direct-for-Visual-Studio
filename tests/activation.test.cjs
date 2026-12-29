@@ -5,12 +5,14 @@ const {createServer}=require("node:http");
 test("extension activation and first-run form, reconnect, sign-out",async t=>{
   const key="rl_"+"a".repeat(42),key2="rl_"+"b".repeat(42),bad="rl_"+"c".repeat(42);
   const known=[key,key2],calls=[],messages=[],store=new Map(),values=new Map();
+  const logs = [];
   let provider, listener;
   const disposable=()=>({dispose(){}});
   const commands=new Map();
   const api={
     Uri:{joinPath:()=>({toString:()=>"test"})},StatusBarAlignment:{Right:1},
     window:{createStatusBarItem:()=>({show(){},hide(){},dispose(){}}),
+      createOutputChannel:()=>({info:line=>logs.push(line),dispose(){}}),
       registerWebviewViewProvider:(id,p)=>{provider=p;return disposable();},
       showWarningMessage:async()=> "Выйти"},
     workspace:{getConfiguration:()=>({get:()=>false}),onDidChangeWorkspaceFolders:disposable,onDidChangeConfiguration:disposable},
@@ -49,6 +51,9 @@ test("extension activation and first-run form, reconnect, sign-out",async t=>{
   assert.equal(auth().open,false);assert.equal(auth().connected,true);assert.deepEqual(state().models,["gpt-6-luna"]);
   await listener({type:"send",id:state().current.id,text:"Reply only OK",model:"gpt-6-luna"});
   assert.equal(state().current.turns[0].answer,"OK");
+  assert.ok(logs.some(line=>line.includes("Запрос к модели")));
+  assert.ok(logs.some(line=>line.includes("401")));
+  for (const secret of [key,bad,address,"Reply only OK"]) assert.ok(!logs.join("").includes(secret));
   await listener({type:"authOpen"});assert.equal(auth().open,true);
   await listener({type:"authConnect",address,key:bad});
   assert.match(auth().error,/401/);assert.equal(auth().connected,true);

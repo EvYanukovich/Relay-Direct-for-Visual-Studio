@@ -65,7 +65,64 @@ const errors = {
   503: "Модель или режим временно недоступны.",
   504: "Истекло время ожидания. Проверьте журнал Relay.",
 };
+const transient = new Set([
+  "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENETUNREACH",
+  "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT",
+]);
+function networkIssue(e) {
+  const code = e?.cause?.code || e?.code;
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN")
+    return "Не удалось определить адрес сервера (DNS, " + code + ").";
+  if (code === "ECONNREFUSED") return "Сервер отклонил подключение (ECONNREFUSED).";
+  if (e?.name === "TimeoutError" || (transient.has(code) && code.includes("TIME")))
+    return "Превышено время ожидания Relay.";
+  if (transient.has(code)) return "Сбой сетевого соединения (" + code + ").";
+  if (/^(ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_|UNABLE_TO_VERIFY_|SELF_SIGNED_|UNABLE_TO_GET_ISSUER)/.test(code))
+    return "Не удалось установить защищённое соединение. Проверьте сертификат TLS.";
+  return "Не удалось получить ответ от Relay. Проверьте сеть и прокси.";
+}
 async function request(link, path, signal, body, session, dot) {
+  const stage = path.startsWith("/models") ? "Каталог моделей"
+    : path.startsWith("/quota") ? "Баланс"
+    : path.startsWith("/images/") ? "Изображение" : "Запрос к модели";
+  // Only retry reads. A dropped response to a POST does not mean the job failed.
+  const safe = !body && (path.startsWith("/models") || path.startsWith("/quota"));
+  for (let attempt = 0; ; attempt++) {
+    const start = Date.now();
+    const report = outcome => {
+      try { link.report?.(stage + " · " + (Date.now() - start) + " мс · " + outcome); }
+      catch { /* Logging must not affect delivery. */ }
+    };
+    try {
+      const result = await exchange(link, path, signal, body, session, dot);
+      report("Ответ получен");
+      return result;
+    } catch (e) {
+      if (signal?.aborted && signal.reason?.name !== "TimeoutError") {
+        report("Остановлено");
+        throw signal.reason;
+      }
+      const code = e?.cause?.code || e?.code;
+      const retryable = transient.has(code) || [408, 500, 502, 503, 504].includes(e.status)
+        || (e instanceof TypeError && e.message === "fetch failed" && !code);
+      const detail = e instanceof Notice ? e.message
+        : e instanceof SyntaxError ? "Сервер вернул некорректный JSON."
+        : networkIssue(signal?.reason || e);
+      if (safe && attempt === 0 && !signal?.aborted && retryable) {
+        report(detail + " Повтор GET.");
+        await sleep(300, undefined, { signal }).catch(() => signal.throwIfAborted());
+        continue;
+      }
+      report(detail);
+      const error = new Notice(stage + ". " + detail +
+        (body && !(e instanceof Notice) ? " Перед повтором проверьте журнал Relay." : ""));
+      error.status = e.status;
+      throw error;
+    }
+  }
+}
+async function exchange(link, path, signal, body, session, dot) {
   const headers = {
     Authorization: "Bearer " + link.key,
     Accept: "application/json",
@@ -86,7 +143,7 @@ async function request(link, path, signal, body, session, dot) {
   });
   const imagePath = path === "/images/generations" || path === "/images/edits";
   if (!r.ok) {
-    await r.body?.cancel();
+    await r.body?.cancel().catch(() => {});
     if (imagePath)
       throw new Notice(
         "Relay HTTP " +
@@ -101,12 +158,15 @@ async function request(link, path, signal, body, session, dot) {
             errors[r.status] ||
             "Ошибка изображения."),
       );
-    throw new Notice(
+    const unavailable = !body && r.status >= 500;
+    const error = new Notice(
       "Relay HTTP " +
         r.status +
         ". " +
-        (errors[r.status] || "Проверьте сервер."),
+        (unavailable ? "Сервис временно недоступен." : errors[r.status] || "Проверьте сервер."),
     );
+    error.status = r.status;
+    throw error;
   }
   let size = 0;
   const data = [];
@@ -122,7 +182,7 @@ async function request(link, path, signal, body, session, dot) {
 }
 async function catalog(link, signal) {
   const result = await request(link, "/models?view=tariffs", signal);
-  ensure(Array.isArray(result.data), "Не удалось получить каталог Relay.");
+  ensure(Array.isArray(result?.data), "Каталог моделей. Некорректный формат ответа Relay.");
   const routes = result.data.filter((m) => modelId(m?.id));
   const profiles = Object.entries(result.profiles || {}).filter(
     ([id, mode]) => modelId(id) && ["auto", "eco", "max"].includes(mode),
@@ -144,7 +204,7 @@ async function quota(link, signal, access) {
     signal,
   );
   ensure(
-    Number.isFinite(q.limit) && Number.isFinite(q.spent),
+    Number.isFinite(q?.limit) && Number.isFinite(q.spent),
     "Нет данных о квоте.",
   );
   access?.(q.images === true);
@@ -175,7 +235,7 @@ async function quota(link, signal, access) {
   );
 }
 async function ask(link, model, prompt, signal, dialog) {
-  const { routes, profiles } = await catalog(link, signal);
+  const { routes, profiles } = dialog?.catalog || await catalog(link, signal);
   const id = model.replace(/^relay\//, "");
   const route = routes.find((m) => m.id === id);
   const selected =
@@ -223,7 +283,7 @@ async function ask(link, model, prompt, signal, dialog) {
       session,
       dot || (dialog?.turn ? { turn: dialog.turn } : null),
     );
-    const msg = response.choices?.[0]?.message,
+    const msg = response?.choices?.[0]?.message,
       calls = msg?.tool_calls;
     if (!calls?.length) break;
     ensure(
@@ -276,7 +336,7 @@ async function ask(link, model, prompt, signal, dialog) {
         ],
       });
   }
-  const output = response.choices?.[0]?.message?.content;
+  const output = response?.choices?.[0]?.message?.content;
   ensure(text(output), "Ответ не содержит текста. Проверьте журнал Relay.");
   let title = "Relay · " + selected;
   if (!route?.dot) {
@@ -366,7 +426,7 @@ function reason(e) {
       ? "Превышено время ожидания Relay. Проверьте журнал перед повтором."
       : e?.name === "AbortError"
         ? "Запрос отменён."
-        : "Ошибка связи с Relay. Проверьте сеть, адрес сервера и формат ответа.";
+        : "Внутренняя ошибка Relay Direct. Не удалось завершить операцию.";
 }
 const jobs = new Map(),
   calls = new Map();

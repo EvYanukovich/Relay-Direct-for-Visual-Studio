@@ -129,7 +129,7 @@ export class Chat {
           this.chats = [];
           this.integrations?.reset();
           this.key = undefined;
-          this.models = [];
+          this.clearCatalog();
           this.files?.clear();
           this.permission = "manual";
           this.emit({ type: "reset" });
@@ -160,8 +160,7 @@ export class Chat {
     this.key = undefined;
     this.jump = null;
     this.chats = [];
-    this.models = [];
-    this.prices = [];
+    this.clearCatalog();
     this.balance = "";
     this.error = "";
     this.info = "";
@@ -268,6 +267,13 @@ export class Chat {
     this.chats = saved;
     await this.persist();
   }
+  clearCatalog() {
+    this.catalog = undefined;
+    this.refreshedAt = 0;
+    this.models = [];
+    this.prices = [];
+    this.images = false;
+  }
   async refresh(link) {
     const key = "relay.direct." + scope(link);
     if (key !== this.key) {
@@ -279,8 +285,7 @@ export class Chat {
       this.files?.clear();
       this.permission = "manual";
       this.key = key;
-      this.models = [];
-      this.prices = [];
+      this.clearCatalog();
       this.balance = "";
       this.info = "";
       const saved = this.store.get(key);
@@ -293,20 +298,37 @@ export class Chat {
       this.chats[0].tab ??= Date.now();
     }
     const signal = AbortSignal.timeout(12000);
-    this.images = false;
+    let images;
     const [list, q] = await Promise.allSettled([
       catalog(link, signal),
-      quota(link, signal, (on) => (this.images = on)),
+      quota(link, signal, (on) => (images = on)),
     ]);
-    this.balance = q.status === "fulfilled" ? q.value : "Баланс недоступен";
-    this.models = [];
-    this.prices = [];
-    if (list.status === "rejected") throw list.reason;
+    if (this.key !== key || this.disposed) return;
+    this.balance = q.status === "fulfilled" ? q.value : "Баланс недоступен\n" + reason(q.reason);
+    if (q.status === "rejected" && q.reason.status === 401) {
+      this.clearCatalog();
+      this.disconnect();
+      throw q.reason;
+    }
+    if (list.status === "rejected") {
+      if ([401, 403].includes(list.reason.status)) {
+        this.clearCatalog();
+        this.disconnect();
+      }
+      if (this.models.length) {
+        this.info = reason(list.reason) + " Использую предыдущий список моделей.";
+        return;
+      }
+      throw list.reason;
+    }
+    this.images = images ?? false;
+    this.catalog = list.value;
+    this.refreshedAt = Date.now();
     this.connect(
       link,
       list.value.routes.some((r) => r.dot && r.available !== false),
     );
-    this.prices = prices(list.value);
+    this.prices = prices(this.catalog);
     this.models = [
       ...new Set([
         ...list.value.profiles.map(([id, mode]) => mode),
@@ -464,7 +486,7 @@ export class Chat {
           );
         if (info) {
           await this.refresh(link);
-          this.info =
+          this.info ||=
             info === "/relay-models" ? this.models.join("  ·  ") : this.balance;
           finished.ok = true;
           return;
@@ -535,6 +557,8 @@ export class Chat {
           reply = direct
             ? await agent.direct(prompt, direct, signal)
             : await ask(link, model, prompt, signal, {
+                // Use the same scoped catalog the user selected the model from.
+                catalog: this.catalog,
                 effort: this.store.get(this.key + ".efforts")?.[model],
                 chat: c.id,
                 turn,
@@ -622,7 +646,7 @@ export class Chat {
           link,
           AbortSignal.timeout(4000),
           (on) => (this.images = on),
-        ).catch(() => "Баланс недоступен");
+        ).catch(e => "Баланс недоступен\n" + reason(e));
         return;
       } else return;
       await this.save();
